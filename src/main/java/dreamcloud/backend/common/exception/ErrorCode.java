@@ -16,6 +16,7 @@ public enum ErrorCode {
     NOT_FOUND_PLAN(HttpStatus.NOT_FOUND,40401,"套餐不存在"),
     CONFLICT(HttpStatus.CONFLICT, 40900, "数据已存在"),
     USERNAME_ALREADY_EXISTS(HttpStatus.CONFLICT, 40901, "用户名已存在"),
+    ALREADY_SUBSCRIBED(HttpStatus.CONFLICT,40902,"请勿重复订阅"),
     TOO_MANY_REQUESTS(HttpStatus.TOO_MANY_REQUESTS, 42900, "操作过于频繁，请稍后再试"),
     INTERNAL_ERROR(HttpStatus.INTERNAL_SERVER_ERROR, 50000, "服务器内部错误");
 

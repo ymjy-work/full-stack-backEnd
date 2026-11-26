@@ -23,6 +23,10 @@ public interface QuotaPeriodMapper {
     @Update("update quota_period set period_end = #{periodEnd} where id = #{id}")
     int updatePeriodEndById(Long id , LocalDateTime periodEnd);
 
+    @Update("update quota_period set period_end = #{newPeriodEnd} " +
+            "where id = #{id} and period_end>NOW() and period_end = #{oldPeriodEnd}")
+    int updatePeriodEndCAS(Long id,LocalDateTime newPeriodEnd,LocalDateTime oldPeriodEnd);
+
     @Insert("insert into quota_period (user_id, plan_id, quota_limit, period_start, period_end) "
             + "values (#{userId},#{planId},#{quotaLimit},#{periodStart},#{periodEnd})")
     @Options(useGeneratedKeys = true, keyProperty = "id")

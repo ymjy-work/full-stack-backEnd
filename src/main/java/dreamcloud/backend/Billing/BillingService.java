@@ -27,23 +27,33 @@ public class BillingService {
 
     @Transactional(rollbackFor = Exception.class)
     public QuotaVO upgradePlan(SubscribeDTO dto){
+        // 校验订阅合法性
         Plan targetPlan = planMapper.findById(dto.planId());
-        if(targetPlan == null) throw new BusinessException(ErrorCode.NOT_FOUND_PLAN);
+        if(targetPlan == null){
+            throw new BusinessException(ErrorCode.NOT_FOUND_PLAN);
+        }
         Long userId = UserContext.getUserId();
         QuotaPeriod currPeriod = currentPeriod(userId);
         Plan currPlan = planMapper.findById(currPeriod.getPlanId());
+        if(targetPlan.getLevel()<=currPlan.getLevel()){
+            throw new BusinessException(ErrorCode.PLAN_NOT_UPGRADABLE);
+        }
+
+        // 结束当前周期并且新建新订阅周期
+        int row1 = quotaPeriodMapper.updatePeriodEndCAS(currPeriod.getId(),LocalDateTime.now(),currPeriod.getPeriodEnd());
+        if (row1 !=1){
+            throw new BusinessException(ErrorCode.ALREADY_SUBSCRIBED);
+        }
+        QuotaPeriod newPeriod = createPeriod(userId,targetPlan);
+
         //TODO "="情况一个是续费考虑还有一个避免free无限刷额度后续需要额外处理这2个情况
-//        更新用户订阅
-        if(targetPlan.getLevel()<=currPlan.getLevel()) throw new BusinessException(ErrorCode.PLAN_NOT_UPGRADABLE);
-        int row = userMapper.updateBalance(userId, Long.valueOf(-targetPlan.getPriceCents()));
-        if(row!=1){
+//        更新余额和用户冗余plan_id
+        int row2 = userMapper.updateBalance(userId, Long.valueOf(-targetPlan.getPriceCents()));
+        if(row2!=1){
             throw new BusinessException(ErrorCode.INSUFFICIENT_BALANCE);
         }
         userMapper.updatePlan(userId,targetPlan.getId());
 
-        // 结束当前周期并且新建新订阅周期
-        quotaPeriodMapper.updatePeriodEndById(currPeriod.getId(),LocalDateTime.now());
-        QuotaPeriod newPeriod = createPeriod(userId,targetPlan);
         //记录订单
         recordSubscription(targetPlan, newPeriod);
 
@@ -60,6 +70,7 @@ public class BillingService {
         Long cost = Long.valueOf("10");
         Long userId = UserContext.getUserId();
 
+        // TODO 扣减时需校验周期仍然有效，避免订阅并发关闭旧周期后扣错周期
         QuotaPeriod curr = quotaPeriodMapper.findCurrent(userId);
         if (curr == null) {
             throw new BusinessException(ErrorCode.INSUFFICIENT_QUOTA);

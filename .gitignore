@@ -35,3 +35,6 @@ build/
 
 ### 本地数据库 ###
 data/*.db
+
+### 含真实密钥/密码的本地配置，不进 git；提交的是同目录下的 .example 模板 ###
+application-dev.yaml

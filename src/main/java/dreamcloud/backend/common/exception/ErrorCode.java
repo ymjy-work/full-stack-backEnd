@@ -9,6 +9,8 @@ public enum ErrorCode {
     INSUFFICIENT_BALANCE(HttpStatus.BAD_REQUEST,40001,"可用余额不足"),
     INSUFFICIENT_QUOTA(HttpStatus.BAD_REQUEST,40002,"额度不足"),
     PLAN_NOT_UPGRADABLE(HttpStatus.BAD_REQUEST, 40003, "只能升级到更高等级套餐"),
+    INVALID_FILE_TYPE(HttpStatus.BAD_REQUEST, 40004, "不支持的文件类型"),
+    FILE_TOO_LARGE(HttpStatus.BAD_REQUEST, 40005, "文件大小超出限制"),
     UNAUTHORIZED(HttpStatus.UNAUTHORIZED, 40100, "未登录或令牌已过期"),
     INVALID_CREDENTIALS(HttpStatus.UNAUTHORIZED, 40101, "用户名或密码错误"),
     FORBIDDEN(HttpStatus.FORBIDDEN, 40300, "无权访问该资源"),

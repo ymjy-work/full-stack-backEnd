@@ -11,4 +11,12 @@ public class BusinessException extends RuntimeException{
         this.errorCode = errorCode;
     }
 
+    /**
+     * 错误码不变，message 换成更详细的业务错误提示。
+     */
+    public BusinessException(ErrorCode errorCode, String message){
+        super(message);
+        this.errorCode = errorCode;
+    }
+
 }

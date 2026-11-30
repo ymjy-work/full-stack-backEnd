@@ -8,10 +8,18 @@ import org.springframework.http.MediaType;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.test.context.ActiveProfiles;
 import org.springframework.test.web.servlet.MockMvc;
+import org.springframework.test.web.servlet.MvcResult;
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.ObjectMapper;
 
 import java.nio.charset.StandardCharsets;
+import java.util.ArrayList;
+import java.util.List;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
+import java.util.concurrent.Future;
+import java.util.concurrent.TimeUnit;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertTrue;
@@ -88,6 +96,74 @@ class BillingFlowTest {
                 .andExpect(status().isBadRequest())
                 .andReturn().getResponse().getContentAsString(StandardCharsets.UTF_8));
         assertEquals(40001, noBalance.get("code").asInt());
+    }
+
+    @Test
+    void concurrentUpgradeChargesOnlyOnce() throws Exception {
+        String token = register("concurrent_user");
+        Long userId = userId("concurrent_user");
+        jdbcTemplate.update("update users set balance_cents = 10000 where id = ?", userId);
+
+        int requestCount = 8;
+        ExecutorService executor = Executors.newFixedThreadPool(requestCount);
+        CountDownLatch ready = new CountDownLatch(requestCount);
+        CountDownLatch start = new CountDownLatch(1);
+        List<Future<MvcResult>> futures = new ArrayList<>();
+
+        try {
+            for (int i = 0; i < requestCount; i++) {
+                futures.add(executor.submit(() -> {
+                    ready.countDown();
+                    if (!start.await(5, TimeUnit.SECONDS)) {
+                        throw new IllegalStateException("等待并发开始超时");
+                    }
+                    return mockMvc.perform(post("/billing/subscribe")
+                                    .header("Authorization", "Bearer " + token)
+                                    .contentType(MediaType.APPLICATION_JSON)
+                                    .content("{\"planId\":2}"))
+                            .andReturn();
+                }));
+            }
+
+            assertTrue(ready.await(5, TimeUnit.SECONDS), "并发请求未全部就绪");
+            start.countDown();
+
+            int successCount = 0;
+            for (Future<MvcResult> future : futures) {
+                MvcResult result = future.get(15, TimeUnit.SECONDS);
+                int status = result.getResponse().getStatus();
+                JsonNode body = objectMapper.readTree(
+                        result.getResponse().getContentAsString(StandardCharsets.UTF_8));
+                int code = body.get("code").asInt();
+
+                if (status == 200 && code == 200) {
+                    successCount++;
+                } else {
+                    assertTrue((status == 409 && code == 40902)
+                                    || (status == 400 && code == 40003),
+                            "并发失败响应不符合预期: HTTP " + status + ", body=" + body);
+                }
+            }
+
+            assertEquals(1, successCount, "并发升级只能成功一次");
+            assertEquals(8000L, jdbcTemplate.queryForObject(
+                    "select balance_cents from users where id = ?", Long.class, userId),
+                    "2000 分套餐只能扣款一次");
+            assertEquals(2L, jdbcTemplate.queryForObject(
+                    "select plan_id from users where id = ?", Long.class, userId));
+            assertEquals(1, jdbcTemplate.queryForObject(
+                    "select count(*) from quota_period where user_id = ? and period_end > NOW() and plan_id = 2",
+                    Integer.class, userId), "只能存在一个有效的 plus 周期");
+            assertEquals(2, jdbcTemplate.queryForObject(
+                    "select count(*) from quota_period where user_id = ?", Integer.class, userId),
+                    "应只有关闭的 free 周期和有效的 plus 周期");
+            assertEquals(1, jdbcTemplate.queryForObject(
+                    "select count(*) from subscription_record where user_id = ?", Integer.class, userId),
+                    "只能写入一条订阅流水");
+        } finally {
+            start.countDown();
+            executor.shutdownNow();
+        }
     }
 
     @Test

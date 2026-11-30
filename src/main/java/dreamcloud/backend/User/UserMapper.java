@@ -25,4 +25,7 @@ public interface UserMapper {
     @Update("update users set balance_cents =balance_cents + #{delta},update_time = NOW() " +
             "where id =#{userId} and balance_cents+#{delta}>=0")
     int updateBalance(Long userId, Long delta);
+
+    @Update("update users set avatar_url = #{avatarUrl}, update_time = NOW() where id = #{userId}")
+    int updateAvatar(Long userId, String avatarUrl);
 }

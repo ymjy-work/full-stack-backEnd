@@ -20,7 +20,7 @@ public class GlobalExceptionHandler {
         ErrorCode errorCode = e.getErrorCode();
         return ResponseEntity
                 .status(errorCode.getHttpStatus())
-                .body(Result.fail(errorCode.getCode(),errorCode.getMessage()));
+                .body(Result.fail(errorCode.getCode(), e.getMessage()));
     }
     //    参数校验异常
     @ExceptionHandler(MethodArgumentNotValidException.class)

@@ -1,6 +1,9 @@
 package dreamcloud.backend.Billing.model;
 
-import lombok.Getter;
+import jakarta.validation.constraints.NotBlank;
 
-public record ConsumeDTO ( String action){
+public record ConsumeDTO(
+        @NotBlank(message = "action不能为空")
+        String action
+) {
 }

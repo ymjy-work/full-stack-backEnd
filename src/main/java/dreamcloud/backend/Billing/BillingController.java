@@ -5,6 +5,7 @@ import dreamcloud.backend.Billing.model.QuotaVO;
 import dreamcloud.backend.Billing.model.SubscribeDTO;
 import dreamcloud.backend.common.context.UserContext;
 import dreamcloud.backend.common.result.Result;
+import jakarta.validation.Valid;
 import lombok.RequiredArgsConstructor;
 import org.springframework.web.bind.annotation.*;
 
@@ -15,12 +16,12 @@ public class BillingController {
     private final BillingService billingService;
 
     @PostMapping("/subscribe")
-    public Result<QuotaVO> subscribe(@RequestBody SubscribeDTO dto){
+    public Result<QuotaVO> subscribe(@Valid @RequestBody SubscribeDTO dto){
         return Result.success( billingService.upgradePlan(dto));
     }
 
     @PostMapping("/consume")
-    public Result<QuotaVO> consume(@RequestBody ConsumeDTO dto){
+    public Result<QuotaVO> consume(@Valid @RequestBody ConsumeDTO dto){
        return Result.success(billingService.consume(dto));
     }
 

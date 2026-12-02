@@ -9,6 +9,7 @@ import dreamcloud.backend.common.ratelimit.IpRateLimiter;
 import dreamcloud.backend.common.result.Result;
 import dreamcloud.backend.common.utils.IpUtils;
 import jakarta.servlet.http.HttpServletRequest;
+import jakarta.validation.Valid;
 import lombok.RequiredArgsConstructor;
 import org.springframework.web.bind.annotation.*;
 
@@ -26,13 +27,13 @@ public class AuthController {
     private static final int REGISTER_MAX_ATTEMPTS = 5;
 
     @PostMapping("/register")
-    public Result<AuthResponse> register(@RequestBody RegisterRequest dto, HttpServletRequest request){
+    public Result<AuthResponse> register(@Valid @RequestBody RegisterRequest dto, HttpServletRequest request){
         ipRateLimiter.checkLimit("register:" + IpUtils.getClientIp(request), WINDOW_MILLIS, REGISTER_MAX_ATTEMPTS);
         return Result.success(authService.register(dto));
     }
 
     @PostMapping ("/login")
-    public Result<AuthResponse> login(@RequestBody LoginRequest dto, HttpServletRequest request){
+    public Result<AuthResponse> login(@Valid @RequestBody LoginRequest dto, HttpServletRequest request){
         ipRateLimiter.checkLimit("login:" + IpUtils.getClientIp(request), WINDOW_MILLIS, LOGIN_MAX_ATTEMPTS);
         return Result.success(authService.login(dto));
     }

@@ -8,6 +8,7 @@ import org.apache.ibatis.annotations.Select;
 import org.apache.ibatis.annotations.Update;
 
 import java.time.LocalDateTime;
+import java.util.List;
 
 public interface QuotaPeriodMapper {
 
@@ -31,4 +32,7 @@ public interface QuotaPeriodMapper {
             + "values (#{userId},#{planId},#{quotaLimit},#{periodStart},#{periodEnd})")
     @Options(useGeneratedKeys = true, keyProperty = "id")
     int insert(QuotaPeriod quotaPeriod);
+
+    @Select("select distinct user_id from quota_period where period_end <=NOW()")
+    List<Long> findExpiredPeriods();
 }

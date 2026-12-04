@@ -16,4 +16,7 @@ public interface LoginTokenMapper {
 
     @Delete("DELETE FROM login_token WHERE token = #{token}")
     int deleteByToken(String token);
+
+    @Delete("DELETE FROM login_token WHERE expires_time < NOW()")
+    int deleteExpired();
 }

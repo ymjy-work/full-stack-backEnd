@@ -28,4 +28,7 @@ public interface UserMapper {
 
     @Update("update users set avatar_url = #{avatarUrl}, update_time = NOW() where id = #{userId}")
     int updateAvatar(Long userId, String avatarUrl);
+
+    @Update("update users set auto_renew = #{autoRenew}, update_time = NOW() where id = #{userId}")
+    int updateAutoRenew(Long userId, Boolean autoRenew);
 }

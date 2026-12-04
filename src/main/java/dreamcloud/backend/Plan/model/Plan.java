@@ -13,7 +13,7 @@ public class Plan {
     private String description;
     private Long priceCents;
     private Long monthlyQuota;
-    private int duration_days;
+    private int durationDays;
     private int status;
     private int level;
 }

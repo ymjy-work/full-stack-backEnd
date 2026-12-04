@@ -40,3 +40,6 @@ data/*.db
 *.yml
 *.yaml
 !application.yaml
+
+# 本地开发文件
+/docs

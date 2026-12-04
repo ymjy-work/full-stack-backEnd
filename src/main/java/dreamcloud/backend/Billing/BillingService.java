@@ -5,6 +5,7 @@ import dreamcloud.backend.Plan.PlanConstants;
 import dreamcloud.backend.Plan.PlanMapper;
 import dreamcloud.backend.Plan.model.Plan;
 import dreamcloud.backend.User.UserMapper;
+import dreamcloud.backend.User.model.User;
 import dreamcloud.backend.common.context.UserContext;
 import dreamcloud.backend.common.exception.BusinessException;
 import dreamcloud.backend.common.exception.ErrorCode;
@@ -31,80 +32,107 @@ public class BillingService {
     private final UsageRecordMapper usageRecordMapper;
     private final ConcurrentHashMap<Long, CountingLock> userLocks = new ConcurrentHashMap<>();
     private final TransactionTemplate transactionTemplate;
+    /**
+     * 包一层引用计数的 ReentrantLock：同一个 userId 并发进入时复用同一把锁，
+     * 计数归零（没有线程再持有/等待这把锁）时随之从 map 里移除，避免 userLocks 无限增长。
+     */
+    private static final class CountingLock {
+        private final ReentrantLock lock = new ReentrantLock();
+        private final AtomicInteger refCount = new AtomicInteger(0);
+    }
 
-    private  final static int PERIOD_DAYS = 30;
-
-    @Transactional(rollbackFor = Exception.class)
     public QuotaVO upgradePlan(SubscribeDTO dto){
         // 校验订阅合法性
-        Plan targetPlan = planMapper.findById(dto.planId());
-        if(targetPlan == null){
-            throw new BusinessException(ErrorCode.NOT_FOUND_PLAN);
-        }
-        Long userId = UserContext.getUserId();
-        //注意currentPeriod涉及检查兜底套餐升级/续费避免突出就使用mapper查询当前套餐
-        QuotaPeriod currPeriod = quotaPeriodMapper.findCurrent(userId);
-        if(currPeriod == null){
+        User user = userMapper.findById(UserContext.getUserId());
+        if(user == null){
             throw new BusinessException(ErrorCode.NOT_FOUND);
         }
-        Plan currPlan = planMapper.findById(currPeriod.getPlanId());
-        if(targetPlan.getLevel() < currPlan.getLevel()){
+        Plan targetPlan = planMapper.findById(dto.planId());
+        if(targetPlan == null || targetPlan.getStatus() == 0){
+            throw new BusinessException(ErrorCode.NOT_FOUND_PLAN);
+        }
+        QuotaPeriod currPeriod = quotaPeriodMapper.findCurrent(user.getId());
+        Plan currPlan = planMapper.findById(currPeriod != null ? currPeriod.getPlanId() : user.getPlanId());
+        if(currPlan == null){
+            throw new BusinessException(ErrorCode.NOT_FOUND);
+        }
+        if(targetPlan.getLevel() <= currPlan.getLevel()){
             throw new BusinessException(ErrorCode.PLAN_NOT_UPGRADABLE);
         }
-        // 同级且目标是免费套餐：禁止借续费接口重复领取免费额度，真正的同级付费续费放行
-        if(targetPlan.getLevel() == currPlan.getLevel()
-                && PlanConstants.FREE_PLAN_NAME.equals(targetPlan.getName())){
-            throw new BusinessException(ErrorCode.PLAN_NOT_UPGRADABLE, "免费套餐不支持通过订阅重复领取额度");
+
+        CountingLock countingLock = userLocks.compute(user.getId(),(k,v)->{
+            if (v==null){
+                v = new CountingLock();
+            }
+            v.refCount.incrementAndGet();
+            return v;
+        });
+
+        boolean acquired = false;
+        try {
+            acquired = countingLock.lock.tryLock();
+            if (!acquired){
+                throw new BusinessException(ErrorCode.TOO_MANY_REQUESTS);
+            }
+        return  transactionTemplate.execute(status -> {
+                // upgradePlan 只处理严格升级；同级或降级一律拒绝，续费由 currentPeriod 处理
+                if (currPeriod!=null){
+                    // 结束当前周期并且新建新订阅周期
+                    int row1 = quotaPeriodMapper.updatePeriodEndCAS(currPeriod.getId(),LocalDateTime.now(),currPeriod.getPeriodEnd());
+                    if (row1 !=1){
+                        throw new BusinessException(ErrorCode.ALREADY_SUBSCRIBED);
+                    }
+                }
+                QuotaPeriod newPeriod = createPeriod(user.getId(),targetPlan);
+
+                // 更新余额和用户冗余plan_id
+                int row2 = userMapper.updateBalance(user.getId(), Long.valueOf(-targetPlan.getPriceCents()));
+                if(row2!=1){
+                    throw new BusinessException(ErrorCode.INSUFFICIENT_BALANCE);
+                }
+                userMapper.updatePlan(user.getId(),targetPlan.getId());
+
+                //记录订单
+                recordSubscription(user.getId(), targetPlan, newPeriod);
+
+                return QuotaVO.from(newPeriod);
+            });
+        }finally {
+            if (acquired){
+                countingLock.lock.unlock();
+            }
+            userLocks.compute(user.getId(),(k,v)->{
+                if (v == countingLock && v.refCount.decrementAndGet() == 0){
+                    return null;
+                }
+                return v;
+            });
         }
 
-        // 结束当前周期并且新建新订阅周期
-        int row1 = quotaPeriodMapper.updatePeriodEndCAS(currPeriod.getId(),LocalDateTime.now(),currPeriod.getPeriodEnd());
-        if (row1 !=1){
-            throw new BusinessException(ErrorCode.ALREADY_SUBSCRIBED);
-        }
-        QuotaPeriod newPeriod = createPeriod(userId,targetPlan);
-
-        // 同级付费套餐走到这里即视为续费，流程与升级一致：关闭旧周期、按新周期重置额度、正常扣款
-//        更新余额和用户冗余plan_id
-        int row2 = userMapper.updateBalance(userId, Long.valueOf(-targetPlan.getPriceCents()));
-        if(row2!=1){
-            throw new BusinessException(ErrorCode.INSUFFICIENT_BALANCE);
-        }
-        userMapper.updatePlan(userId,targetPlan.getId());
-
-        //记录订单
-        recordSubscription(targetPlan, newPeriod);
-
-        return QuotaVO.from(newPeriod);
     }
 
     public QuotaVO quota(Long userId){
         return QuotaVO.from(currentPeriod(userId));
     }
 
-    @Transactional(rollbackFor = Exception.class)
+
     public QuotaVO consume(ConsumeDTO dto){
         //TODO mock测试扣除额度后面换实际的业务
         Long cost = Long.valueOf("10");
         Long userId = UserContext.getUserId();
 
-        // TODO 扣减时需校验周期仍然有效，避免订阅并发关闭旧周期后扣错周期
         QuotaPeriod curr = currentPeriod(userId);
-        if (curr == null) {
-            throw new BusinessException(ErrorCode.INSUFFICIENT_QUOTA);
-        }
+        return transactionTemplate.execute(status -> {
+            int rows = quotaPeriodMapper.addUsed(curr.getId(), cost);
+            if (rows == 0) {
+                throw new BusinessException(ErrorCode.INSUFFICIENT_QUOTA);
+            }
 
-        //判断和扣减由数据库在同一条语句里完成
-        int rows = quotaPeriodMapper.addUsed(curr.getId(), cost);
-        if (rows == 0) {
-            throw new BusinessException(ErrorCode.INSUFFICIENT_QUOTA);
-        }
+            QuotaPeriod updated = quotaPeriodMapper.findCurrent(userId);
+            recordUsage(userId, updated, cost, dto.action());
 
-        //扣减成功后重新读取，避免用旧快照计算剩余
-        QuotaPeriod updated = quotaPeriodMapper.findCurrent(userId);
-        recordUsage(userId, updated, cost, dto.action());
-
-        return QuotaVO.from(updated);
+            return QuotaVO.from(updated);
+        });
     }
 
     private void recordUsage(Long userId, QuotaPeriod period, Long amount, String reason) {
@@ -119,14 +147,14 @@ public class BillingService {
         usageRecordMapper.insert(usageRecord);
     }
 
-    private void recordSubscription(Plan targetPlan, QuotaPeriod newPeriod) {
+    private void recordSubscription(Long userId, Plan targetPlan, QuotaPeriod newPeriod) {
         SubscriptionRecord subscriptionRecord = new SubscriptionRecord();
         subscriptionRecord.setPriceCents(targetPlan.getPriceCents());
         subscriptionRecord.setCreateTime(LocalDateTime.now());
-        subscriptionRecord.setUserId(UserContext.getUserId());
+        subscriptionRecord.setUserId(userId);
         subscriptionRecord.setPeriodId(newPeriod.getId());
         subscriptionRecord.setPlanId(targetPlan.getId());
-        subscriptionRecord.setBalanceAfter(userMapper.findById(UserContext.getUserId()).getBalanceCents());
+        subscriptionRecord.setBalanceAfter(userMapper.findById(userId).getBalanceCents());
         subscriptionRecordMapper.insert(subscriptionRecord);
     }
 
@@ -138,7 +166,7 @@ public class BillingService {
         quotaPeriod.setQuotaUsed(Long.valueOf("0"));
         quotaPeriod.setCreateTime(LocalDateTime.now());
         quotaPeriod.setPeriodStart(LocalDateTime.now());
-        quotaPeriod.setPeriodEnd(LocalDateTime.now().plusDays(PERIOD_DAYS));
+        quotaPeriod.setPeriodEnd(LocalDateTime.now().plusDays(PlanConstants.PERIOD_DAYS));
         quotaPeriodMapper.insert(quotaPeriod);
         return quotaPeriod;
     }
@@ -152,18 +180,9 @@ public class BillingService {
             try {
                 currentPeriod(userId);
             } catch (Exception e) {
-                log.error("定期结算用户周期失败，用户id = {}", userId);
+                log.error("定期结算用户周期失败，用户id = {}", userId, e);
             }
         }
-    }
-
-    /**
-     * 包一层引用计数的 ReentrantLock：同一个 userId 并发进入时复用同一把锁，
-     * 计数归零（没有线程再持有/等待这把锁）时随之从 map 里移除，避免 userLocks 无限增长。
-     */
-    private static final class CountingLock {
-        private final ReentrantLock lock = new ReentrantLock();
-        private final AtomicInteger refCount = new AtomicInteger(0);
     }
 
     public QuotaPeriod currentPeriod(Long userId) {
@@ -187,11 +206,22 @@ public class BillingService {
                     return latest;
                 }
 
-                Plan currPlan = planMapper.findById(userMapper.findById(userId).getPlanId());
+                User user = userMapper.findById(userId);
+                if (user == null) {
+                    throw new BusinessException(ErrorCode.NOT_FOUND);
+                }
+                Plan currPlan = planMapper.findById(user.getPlanId());
+                if (currPlan == null) {
+                    throw new BusinessException(ErrorCode.NOT_FOUND);
+                }
                 boolean isFree = PlanConstants.FREE_PLAN_NAME.equals(currPlan.getName());
-                boolean paidSuccess = !isFree && userMapper.updateBalance(userId, -currPlan.getPriceCents()) == 1;
+                boolean wantsRenew = !isFree && Boolean.TRUE.equals(user.getAutoRenew());
+                boolean paidSuccess = wantsRenew && userMapper.updateBalance(userId, -currPlan.getPriceCents()) == 1;
 
                 Plan renewalPlan = (isFree || paidSuccess) ? currPlan : planMapper.findByName(PlanConstants.FREE_PLAN_NAME);
+                if (renewalPlan == null) {
+                    throw new BusinessException(ErrorCode.NOT_FOUND_PLAN);
+                }
 
                 if (!renewalPlan.getId().equals(currPlan.getId())) {
                     userMapper.updatePlan(userId, renewalPlan.getId());
@@ -199,7 +229,7 @@ public class BillingService {
 
                 QuotaPeriod newPeriod = createPeriod(userId, renewalPlan);
                 if (paidSuccess) {
-                    recordSubscription(renewalPlan, newPeriod);
+                    recordSubscription(userId, renewalPlan, newPeriod);
                 }
                 return newPeriod;
             });

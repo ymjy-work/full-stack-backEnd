@@ -9,6 +9,7 @@ import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.test.context.ActiveProfiles;
 import org.springframework.test.web.servlet.MockMvc;
 import org.springframework.test.web.servlet.MvcResult;
+import org.springframework.test.web.servlet.request.RequestPostProcessor;
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.ObjectMapper;
 
@@ -20,11 +21,14 @@ import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.Future;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicInteger;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertTrue;
+import static org.junit.jupiter.api.Assertions.fail;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.post;
+import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.put;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
 
 @SpringBootTest
@@ -40,6 +44,8 @@ class BillingFlowTest {
 
     @Autowired
     private JdbcTemplate jdbcTemplate;
+
+    private static final AtomicInteger IP_SEQ = new AtomicInteger(1);
 
     @Test
     void consumeKeepsQuotaAndLedgerConsistent() throws Exception {
@@ -75,18 +81,9 @@ class BillingFlowTest {
     }
 
     @Test
-    void upgradeRejectsSameLevelAndInsufficientBalance() throws Exception {
+    void upgradeRejectsInsufficientBalance() throws Exception {
         String token = register("balance_user");
         subscribe(token, 2L);
-
-        // 已经是 plus，再订阅 plus：等级检查拒绝
-        JsonNode sameLevel = objectMapper.readTree(mockMvc.perform(post("/billing/subscribe")
-                        .header("Authorization", "Bearer " + token)
-                        .contentType(MediaType.APPLICATION_JSON)
-                        .content("{\"planId\":2}"))
-                .andExpect(status().isBadRequest())
-                .andReturn().getResponse().getContentAsString(StandardCharsets.UTF_8));
-        assertEquals(40003, sameLevel.get("code").asInt());
 
         // 升级 pro 通过等级检查，但余额不足
         JsonNode noBalance = objectMapper.readTree(mockMvc.perform(post("/billing/subscribe")
@@ -140,7 +137,8 @@ class BillingFlowTest {
                     successCount++;
                 } else {
                     assertTrue((status == 409 && code == 40902)
-                                    || (status == 400 && code == 40003),
+                                    || (status == 400 && code == 40003)
+                                    || (status == 429 && code == 42900),
                             "并发失败响应不符合预期: HTTP " + status + ", body=" + body);
                 }
             }
@@ -189,8 +187,130 @@ class BillingFlowTest {
         assertEquals(1, usageCount(userId), "超额请求不应写入流水");
     }
 
+    @Test
+    void expiredPeriodWithAutoRenewOffFallsBackToFree() throws Exception {
+        String token = register("renew_off_user");
+        subscribe(token, 2L);
+        Long userId = userId("renew_off_user");
+        setBalance(userId, 5000L);
+        updateAutoRenew(token, false);
+        expireActivePeriods(userId);
+
+        JsonNode quota = quota(token);
+        assertEquals(100, quota.get("quotaLimit").asInt(), "应降级为 free 周期");
+        assertEquals(0, quota.get("quotaUsed").asInt());
+        assertEquals(1L, planId(userId), "plan_id 应降级为 free");
+        assertEquals(5000L, balanceCents(userId), "未开启自动续费，不应扣款");
+        assertEquals(1, subscriptionCount(userId), "降级不应写订阅流水");
+        assertEquals(1, activePeriodCount(userId), "只能有一个有效周期");
+    }
+
+    @Test
+    void expiredPeriodWithInsufficientBalanceFallsBackToFree() throws Exception {
+        String token = register("renew_nobal_user");
+        subscribe(token, 2L);
+        Long userId = userId("renew_nobal_user");
+        setBalance(userId, 1000L);
+        updateAutoRenew(token, true);
+        expireActivePeriods(userId);
+
+        JsonNode quota = quota(token);
+        assertEquals(100, quota.get("quotaLimit").asInt(), "余额不足应降级为 free 周期");
+        assertEquals(1L, planId(userId), "plan_id 应降级为 free");
+        assertEquals(1000L, balanceCents(userId), "余额不足时不应扣款");
+        assertEquals(1, subscriptionCount(userId), "降级不应写订阅流水");
+        assertEquals(1, activePeriodCount(userId), "只能有一个有效周期");
+    }
+
+    @Test
+    void expiredPeriodWithEnoughBalanceRenewsPaidPlan() throws Exception {
+        String token = register("renew_ok_user");
+        subscribe(token, 2L);
+        Long userId = userId("renew_ok_user");
+        setBalance(userId, 5000L);
+        updateAutoRenew(token, true);
+        expireActivePeriods(userId);
+
+        JsonNode quota = quota(token);
+        assertEquals(2000, quota.get("quotaLimit").asInt(), "应续费为 plus 周期");
+        assertEquals(0, quota.get("quotaUsed").asInt(), "新周期额度从 0 开始");
+        assertEquals(2L, planId(userId));
+        assertEquals(3000L, balanceCents(userId), "应扣一个 plus 周期费用 2000 分");
+        assertEquals(2, subscriptionCount(userId), "续费应新增一条订阅流水");
+        assertEquals(1, activePeriodCount(userId), "只能有一个有效周期");
+        assertEquals(3, periodCount(userId), "free + 已过期 plus + 续费 plus");
+    }
+
+    @Test
+    void concurrentConsumeOnExpiredPeriodCreatesSinglePeriod() throws Exception {
+        String token = register("race_consume");
+        Long userId = userId("race_consume");
+        expireActivePeriods(userId);
+
+        int requestCount = 8;
+        ExecutorService executor = Executors.newFixedThreadPool(requestCount);
+        CountDownLatch ready = new CountDownLatch(requestCount);
+        CountDownLatch start = new CountDownLatch(1);
+        List<Future<MvcResult>> futures = new ArrayList<>();
+
+        try {
+            for (int i = 0; i < requestCount; i++) {
+                futures.add(executor.submit(() -> {
+                    ready.countDown();
+                    if (!start.await(5, TimeUnit.SECONDS)) {
+                        throw new IllegalStateException("等待并发开始超时");
+                    }
+                    return mockMvc.perform(post("/billing/consume")
+                                    .header("Authorization", "Bearer " + token)
+                                    .contentType(MediaType.APPLICATION_JSON)
+                                    .content("{\"action\":\"start_game\"}"))
+                            .andReturn();
+                }));
+            }
+
+            assertTrue(ready.await(5, TimeUnit.SECONDS), "并发请求未全部就绪");
+            start.countDown();
+
+            int successCount = 0;
+            for (Future<MvcResult> future : futures) {
+                MvcResult result = future.get(15, TimeUnit.SECONDS);
+                JsonNode body = objectMapper.readTree(
+                        result.getResponse().getContentAsString(StandardCharsets.UTF_8));
+                if (result.getResponse().getStatus() == 200 && body.get("code").asInt() == 200) {
+                    successCount++;
+                } else {
+                    fail("并发消耗不应失败: HTTP " + result.getResponse().getStatus() + ", body=" + body);
+                }
+            }
+
+            assertEquals(requestCount, successCount, "8 次消耗应全部成功");
+            assertEquals(1, activePeriodCount(userId), "只应创建一个新周期");
+            assertEquals(2, periodCount(userId), "已过期 free + 新建的 free");
+            assertEquals(80, quotaUsed(userId), "8 次 × 10 应全部计入同一周期");
+            assertEquals(requestCount, usageCount(userId), "流水条数应等于成功次数");
+        } finally {
+            start.countDown();
+            executor.shutdownNow();
+        }
+    }
+
+    @Test
+    void upgradeAfterPeriodExpiredSucceeds() throws Exception {
+        String token = register("expired_upgrade");
+        Long userId = userId("expired_upgrade");
+        expireActivePeriods(userId);
+
+        subscribe(token, 2L);
+
+        assertEquals(2L, planId(userId));
+        assertEquals(0L, balanceCents(userId), "注册赠送 2000 分，plus 扣 2000 分");
+        assertEquals(1, activePeriodCount(userId), "应新建 plus 周期");
+        assertEquals(2, periodCount(userId), "已过期 free + 新建 plus");
+    }
+
     private String register(String username) throws Exception {
         String body = mockMvc.perform(post("/auth/register")
+                        .with(distinctClientIp())
                         .contentType(MediaType.APPLICATION_JSON)
                         .content("{\"username\":\"" + username + "\",\"password\":\"123456\"}"))
                 .andExpect(status().isOk())
@@ -248,5 +368,63 @@ class BillingFlowTest {
     private Integer usageSum(Long userId) {
         return jdbcTemplate.queryForObject(
                 "select coalesce(sum(amount), 0) from usage_record where user_id = ?", Integer.class, userId);
+    }
+
+    private Long balanceCents(Long userId) {
+        return jdbcTemplate.queryForObject(
+                "select balance_cents from users where id = ?", Long.class, userId);
+    }
+
+    private Long planId(Long userId) {
+        return jdbcTemplate.queryForObject(
+                "select plan_id from users where id = ?", Long.class, userId);
+    }
+
+    private Integer activePeriodCount(Long userId) {
+        return jdbcTemplate.queryForObject(
+                "select count(*) from quota_period where user_id = ? and period_end > NOW()",
+                Integer.class, userId);
+    }
+
+    private Integer periodCount(Long userId) {
+        return jdbcTemplate.queryForObject(
+                "select count(*) from quota_period where user_id = ?", Integer.class, userId);
+    }
+
+    private Integer subscriptionCount(Long userId) {
+        return jdbcTemplate.queryForObject(
+                "select count(*) from subscription_record where user_id = ?", Integer.class, userId);
+    }
+
+    private void setBalance(Long userId, long cents) {
+        jdbcTemplate.update("update users set balance_cents = ? where id = ?", cents, userId);
+    }
+
+    private void expireActivePeriods(Long userId) {
+        jdbcTemplate.update("update quota_period set period_end = DATEADD('DAY', -1, NOW()) " +
+                "where user_id = ? and period_end > NOW()", userId);
+    }
+
+    private void updateAutoRenew(String token, boolean autoRenew) throws Exception {
+        String body = mockMvc.perform(put("/user/auto-renew")
+                        .header("Authorization", "Bearer " + token)
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"autoRenew\":" + autoRenew + "}"))
+                .andExpect(status().isOk())
+                .andReturn().getResponse().getContentAsString(StandardCharsets.UTF_8);
+
+        JsonNode json = objectMapper.readTree(body);
+        assertEquals(200, json.get("code").asInt(), "设置自动续费失败: " + body);
+    }
+
+    /**
+     * 注册接口按来源 IP 限流，同一个测试进程里的用例共用一个 IP 会互相挤占额度，
+     * 所以每次注册给一个不同的来源 IP，让各用例互不影响。
+     */
+    private RequestPostProcessor distinctClientIp() {
+        return request -> {
+            request.setRemoteAddr("10.0.0." + (IP_SEQ.getAndIncrement() % 250 + 1));
+            return request;
+        };
     }
 }

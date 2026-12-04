@@ -13,3 +13,10 @@ mybatis:
   configuration:
     map-underscore-to-camel-case: true
   type-handlers-package: dreamcloud.backend.common.mybatis
+
+aliyun:
+  oss:
+    endpoint: oss-cn-hongkong.aliyuncs.com
+    access-key-id: test-access-key-id
+    access-key-secret: test-access-key-secret
+    bucket-name: test-bucket

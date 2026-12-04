@@ -1,6 +1,7 @@
 package dreamcloud.backend.User;
 
 import dreamcloud.backend.Oss.OssService;
+import dreamcloud.backend.User.model.UpdateAutoRenewDTO;
 import dreamcloud.backend.User.model.User;
 import dreamcloud.backend.User.model.UserInfoVO;
 import dreamcloud.backend.common.context.UserContext;
@@ -37,5 +38,14 @@ public class UserService {
 
         User user = userMapper.findById(userId);
         return Result.success(UserInfoVO.from(user));
+    }
+
+    public Result<UserInfoVO> updateAutoRenew(UpdateAutoRenewDTO dto){
+        Long userId = UserContext.getUserId();
+        int rows = userMapper.updateAutoRenew(userId, dto.autoRenew());
+        if (rows != 1) {
+            throw new BusinessException(ErrorCode.NOT_FOUND);
+        }
+        return Result.success(UserInfoVO.from(userMapper.findById(userId)));
     }
 }

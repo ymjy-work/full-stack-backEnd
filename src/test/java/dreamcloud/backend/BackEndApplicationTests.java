@@ -10,7 +10,9 @@ import org.springframework.boot.test.context.SpringBootTest;
 import org.springframework.security.crypto.bcrypt.BCryptPasswordEncoder;
 import org.springframework.test.context.ActiveProfiles;
 
+import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
+import static org.junit.jupiter.api.Assertions.assertTrue;
 
 @SpringBootTest
 @ActiveProfiles("test")
@@ -31,8 +33,8 @@ class BackEndApplicationTests {
     void bcrypt(){
         BCryptPasswordEncoder encoder = new BCryptPasswordEncoder();
         String hash = encoder.encode("123456");
-        System.out.println("hash = "+hash);
-        System.out.println("matches = "+encoder.matches("123456",hash));
+        assertTrue(encoder.matches("123456", hash), "正确的密码应该校验通过");
+        assertFalse(encoder.matches("wrong-password", hash), "错误的密码应该校验失败");
     }
 
 }

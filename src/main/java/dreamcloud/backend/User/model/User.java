@@ -14,6 +14,7 @@ public class User {
     private String password;
     private Long balanceCents;
     private Long planId;
+    private Boolean autoRenew;
     private String avatarUrl;
     private LocalDateTime createTime;
     private LocalDateTime updateTime;

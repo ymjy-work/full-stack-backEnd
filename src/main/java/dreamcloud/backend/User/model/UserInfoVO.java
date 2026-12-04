@@ -8,6 +8,7 @@ public record UserInfoVO(
        String username,
        BigDecimal balance,
        String avatarUrl,
+       Boolean autoRenew,
        LocalDateTime createTime,
        LocalDateTime updateTime
 ) {
@@ -21,6 +22,7 @@ public record UserInfoVO(
                 entity.getUsername(),
                 balance,
                 entity.getAvatarUrl(),
+                entity.getAutoRenew(),
                 entity.getCreateTime(),
                 entity.getUpdateTime()
         );

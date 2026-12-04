@@ -14,6 +14,7 @@ CREATE TABLE users (
     update_time   DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
     balance_cents BIGINT NOT NULL DEFAULT 0,
     plan_id       BIGINT NOT NULL DEFAULT 1,
+    auto_renew    TINYINT(1) NOT NULL DEFAULT 1,
     CONSTRAINT uk_users_username UNIQUE (username)
 );
 

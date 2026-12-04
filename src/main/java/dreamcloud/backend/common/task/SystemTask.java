@@ -1,5 +1,6 @@
 package dreamcloud.backend.common.task;
 
+import dreamcloud.backend.Auth.AuthService;
 import dreamcloud.backend.Billing.BillingService;
 import dreamcloud.backend.common.ratelimit.IpRateLimiter;
 import lombok.RequiredArgsConstructor;
@@ -13,12 +14,20 @@ import org.springframework.stereotype.Component;
 @Component
 @RequiredArgsConstructor
 public class SystemTask {
+    private static final long DAILY_MILLIS = 24 * 60 * 60 * 1000L;
+
     private final BillingService billingService;
+    private final AuthService authService;
     private final IpRateLimiter ipRateLimiter;
 
-    @Scheduled(fixedDelay = 24*60*60*1000L)
+    @Scheduled(fixedDelay = DAILY_MILLIS)
     public void clearExpiredPeriod(){
         billingService.settleExpiredPeriods();
+    }
+
+    @Scheduled(fixedDelay = DAILY_MILLIS)
+    public void purgeExpiredTokens(){
+        authService.purgeExpiredTokens();
     }
 
     @Scheduled(fixedDelay = IpRateLimiter.INACTIVE_MILLIS)

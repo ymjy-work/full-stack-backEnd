@@ -4,10 +4,13 @@ import dreamcloud.backend.common.result.Result;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.dao.DuplicateKeyException;
 import org.springframework.http.ResponseEntity;
+import org.springframework.http.converter.HttpMessageNotReadableException;
 import org.springframework.web.bind.MethodArgumentNotValidException;
+import org.springframework.web.bind.MissingServletRequestParameterException;
 import org.springframework.web.bind.annotation.ExceptionHandler;
 import org.springframework.web.bind.annotation.RestControllerAdvice;
 import org.springframework.web.multipart.MaxUploadSizeExceededException;
+import org.springframework.web.multipart.support.MissingServletRequestPartException;
 import org.springframework.web.servlet.resource.NoResourceFoundException;
 
 
@@ -32,6 +35,33 @@ public class GlobalExceptionHandler {
         return ResponseEntity
                 .status(ErrorCode.BAD_REQUEST.getHttpStatus())
                 .body(Result.fail(ErrorCode.BAD_REQUEST.getCode(), msg));
+    }
+
+    //    请求体 JSON 解析失败
+    @ExceptionHandler(HttpMessageNotReadableException.class)
+    public ResponseEntity<Result<Void>> handleNotReadable(HttpMessageNotReadableException e){
+        ErrorCode errorCode = ErrorCode.BAD_REQUEST;
+        return ResponseEntity
+                .status(errorCode.getHttpStatus())
+                .body(Result.fail(errorCode.getCode(), "请求体格式错误"));
+    }
+
+    //    缺少必填的请求参数
+    @ExceptionHandler(MissingServletRequestParameterException.class)
+    public ResponseEntity<Result<Void>> handleMissingParam(MissingServletRequestParameterException e){
+        ErrorCode errorCode = ErrorCode.BAD_REQUEST;
+        return ResponseEntity
+                .status(errorCode.getHttpStatus())
+                .body(Result.fail(errorCode.getCode(), "缺少必要参数：" + e.getParameterName()));
+    }
+
+    //    缺少 multipart 上传的文件部分
+    @ExceptionHandler(MissingServletRequestPartException.class)
+    public ResponseEntity<Result<Void>> handleMissingPart(MissingServletRequestPartException e){
+        ErrorCode errorCode = ErrorCode.BAD_REQUEST;
+        return ResponseEntity
+                .status(errorCode.getHttpStatus())
+                .body(Result.fail(errorCode.getCode(), "缺少上传文件：" + e.getRequestPartName()));
     }
 
     //    上传文件超出大小限制（Spring 的 multipart 过滤器层面拦截，比业务层校验更早触发）

@@ -21,9 +21,6 @@ public interface QuotaPeriodMapper {
             "where id = #{periodId} and quota_used + #{amount} <= quota_limit")
     int addUsed(@Param("periodId") Long periodId, @Param("amount") Long amount);
 
-    @Update("update quota_period set period_end = #{periodEnd} where id = #{id}")
-    int updatePeriodEndById(Long id , LocalDateTime periodEnd);
-
     @Update("update quota_period set period_end = #{newPeriodEnd} " +
             "where id = #{id} and period_end>NOW() and period_end = #{oldPeriodEnd}")
     int updatePeriodEndCAS(Long id,LocalDateTime newPeriodEnd,LocalDateTime oldPeriodEnd);
@@ -33,6 +30,6 @@ public interface QuotaPeriodMapper {
     @Options(useGeneratedKeys = true, keyProperty = "id")
     int insert(QuotaPeriod quotaPeriod);
 
-    @Select("select distinct user_id from quota_period where period_end <=NOW()")
+    @Select("select  user_id from quota_period group by user_id having  max(period_end) <=NOW()")
     List<Long> findExpiredPeriods();
 }

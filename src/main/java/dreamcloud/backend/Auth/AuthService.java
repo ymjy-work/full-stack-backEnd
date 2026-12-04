@@ -71,4 +71,8 @@ public class AuthService {
     public void logout(String  token){
         loginTokenMapper.deleteByToken(token);
     }
+
+    public void purgeExpiredTokens(){
+        loginTokenMapper.deleteExpired();
+    }
 }

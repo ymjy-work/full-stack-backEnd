@@ -3,6 +3,7 @@ package dreamcloud.backend.Billing;
 import dreamcloud.backend.Billing.model.ConsumeDTO;
 import dreamcloud.backend.Billing.model.QuotaVO;
 import dreamcloud.backend.Billing.model.SubscribeDTO;
+import dreamcloud.backend.Billing.model.UsageTrendVO;
 import dreamcloud.backend.common.context.UserContext;
 import dreamcloud.backend.common.result.Result;
 import jakarta.validation.Valid;
@@ -28,6 +29,11 @@ public class BillingController {
     @GetMapping("/quota")
     public Result<QuotaVO> quota(){
         return Result.success(billingService.quota(UserContext.getUserId()));
+    }
+
+    @GetMapping("/usage-trend")
+    public Result<UsageTrendVO> usageTrend(@RequestParam String range){
+        return Result.success(billingService.usageTrend(range));
     }
 
 

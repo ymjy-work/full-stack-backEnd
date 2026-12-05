@@ -16,6 +16,9 @@ import org.springframework.transaction.annotation.Transactional;
 import org.springframework.transaction.support.TransactionTemplate;
 
 import java.time.LocalDateTime;
+import java.time.temporal.ChronoUnit;
+import java.time.temporal.TemporalUnit;
+import java.util.ArrayList;
 import java.util.List;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.atomic.AtomicInteger;
@@ -95,7 +98,7 @@ public class BillingService {
                 //记录订单
                 recordSubscription(user.getId(), targetPlan, newPeriod);
 
-                return QuotaVO.from(newPeriod);
+                return QuotaVO.from(newPeriod, targetPlan);
             });
         }finally {
             if (acquired){
@@ -112,7 +115,68 @@ public class BillingService {
     }
 
     public QuotaVO quota(Long userId){
-        return QuotaVO.from(currentPeriod(userId));
+        QuotaPeriod period = currentPeriod(userId);
+        return QuotaVO.from(period, planMapper.findById(period.getPlanId()));
+    }
+
+    /**
+     * 按日/周/月聚合当前用户的消耗流水为折线图数据。
+     * day → 最近24小时，一小时一桶；week → 最近7天，一天一桶；month → 最近12月，一月一桶。
+     * SQL 只按时间窗口查流水，归桶累加全部在 Java 侧完成，没有流水的桶补零，保证 points 数量固定。
+     */
+    public UsageTrendVO usageTrend(String range) {
+        TrendWindow window = resolveTrendWindow(range);
+        Long userId = UserContext.getUserId();
+
+        // 桶序号 -> 该桶消耗量，先累加流水再补零
+        long[] usedByBucketIndex = new long[window.bucketCount()];
+        long total = 0;
+        List<UsageRecord> records = usageRecordMapper.findInRange(userId, window.from(), window.to());
+        for (UsageRecord record : records) {
+            long between = window.bucketWidth().between(window.from(), record.getCreateTime());
+            if (between < 0 || between >= window.bucketCount()) {
+                continue;
+            }
+            usedByBucketIndex[(int) between] += record.getAmount();
+            total += record.getAmount();
+        }
+
+        List<UsageTrendPointVO> points = new ArrayList<>(window.bucketCount());
+        LocalDateTime bucketStart = window.from();
+        for (int i = 0; i < window.bucketCount(); i++) {
+            points.add(new UsageTrendPointVO(bucketStart, usedByBucketIndex[i]));
+            bucketStart = window.bucketWidth().addTo(bucketStart, 1);
+        }
+
+        return new UsageTrendVO(range, total, points);
+    }
+
+    private TrendWindow resolveTrendWindow(String range) {
+        LocalDateTime now = LocalDateTime.now();
+        return switch (range) {
+            case "day" -> new TrendWindow(
+                    now.minusHours(23).truncatedTo(ChronoUnit.HOURS),
+                    now.plusHours(1).truncatedTo(ChronoUnit.HOURS),
+                    ChronoUnit.HOURS, 24);
+            case "week" -> new TrendWindow(
+                    now.minusDays(6).toLocalDate().atStartOfDay(),
+                    now.plusDays(1).toLocalDate().atStartOfDay(),
+                    ChronoUnit.DAYS, 7);
+            case "month" -> new TrendWindow(
+                    now.minusMonths(11).toLocalDate().withDayOfMonth(1).atStartOfDay(),
+                    now.plusMonths(1).toLocalDate().withDayOfMonth(1).atStartOfDay(),
+                    ChronoUnit.MONTHS, 12);
+            default -> throw new BusinessException(ErrorCode.BAD_REQUEST);
+        };
+    }
+
+    /**
+     * 一个统计窗口的四要素：起点、终点、桶宽、桶数。
+     */
+    private record TrendWindow(LocalDateTime from,
+                                LocalDateTime to,
+                                TemporalUnit bucketWidth,
+                                int bucketCount) {
     }
 
 
@@ -131,7 +195,7 @@ public class BillingService {
             QuotaPeriod updated = quotaPeriodMapper.findCurrent(userId);
             recordUsage(userId, updated, cost, dto.action());
 
-            return QuotaVO.from(updated);
+            return QuotaVO.from(updated, planMapper.findById(updated.getPlanId()));
         });
     }
 

@@ -14,6 +14,9 @@ import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.ObjectMapper;
 
 import java.nio.charset.StandardCharsets;
+import java.sql.Timestamp;
+import java.time.LocalDate;
+import java.time.LocalDateTime;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.concurrent.CountDownLatch;
@@ -308,6 +311,45 @@ class BillingFlowTest {
         assertEquals(2, periodCount(userId), "已过期 free + 新建 plus");
     }
 
+    @Test
+    void usageTrendAggregatesAndPadsMissingBuckets() throws Exception {
+        String token = register("trend_user");
+        Long userId = userId("trend_user");
+
+        // 3 次消耗：今天 2 次，昨天 1 次（挪到昨天 12:00，
+        // 保证在 day（24小时）窗口外、week/month 窗口内，边界稳定不受秒级差异影响）
+        consume(token);
+        consume(token);
+        consume(token);
+        Long lastRecordId = jdbcTemplate.queryForObject(
+                "select max(id) from usage_record where user_id = ?", Long.class, userId);
+        LocalDateTime yesterdayNoon = LocalDate.now().minusDays(1).atTime(12, 0);
+        jdbcTemplate.update("update usage_record set create_time = ? where id = ?",
+                Timestamp.valueOf(yesterdayNoon), lastRecordId);
+
+        JsonNode day = usageTrend(token, "day");
+        assertEquals("day", day.get("range").asString());
+        assertEquals(24, day.get("points").size(), "day 窗口固定 24 个小时桶");
+        // 昨天中午那条在 24 小时窗口之外，day 窗口只含今天的 2 次
+        assertEquals(20, day.get("total").asInt(), "day 窗口只包含今天的 2 次 × 10");
+        assertTrue(day.get("points").get(23).get("used").asInt() >= 20,
+                "最后一个小时桶应包含今天的 2 次消耗");
+
+        JsonNode week = usageTrend(token, "week");
+        assertEquals(7, week.get("points").size(), "week 窗口固定 7 个天桶");
+        assertEquals(30, week.get("total").asInt());
+
+        JsonNode month = usageTrend(token, "month");
+        assertEquals(12, month.get("points").size(), "month 窗口固定 12 个月桶");
+        assertEquals(30, month.get("total").asInt());
+
+        // 非法 range 返回 400
+        mockMvc.perform(get("/billing/usage-trend")
+                        .header("Authorization", "Bearer " + token)
+                        .param("range", "year"))
+                .andExpect(status().isBadRequest());
+    }
+
     private String register(String username) throws Exception {
         String body = mockMvc.perform(post("/auth/register")
                         .with(distinctClientIp())
@@ -344,6 +386,15 @@ class BillingFlowTest {
     private JsonNode quota(String token) throws Exception {
         String body = mockMvc.perform(get("/billing/quota")
                         .header("Authorization", "Bearer " + token))
+                .andExpect(status().isOk())
+                .andReturn().getResponse().getContentAsString(StandardCharsets.UTF_8);
+        return objectMapper.readTree(body).get("data");
+    }
+
+    private JsonNode usageTrend(String token, String range) throws Exception {
+        String body = mockMvc.perform(get("/billing/usage-trend")
+                        .header("Authorization", "Bearer " + token)
+                        .param("range", range))
                 .andExpect(status().isOk())
                 .andReturn().getResponse().getContentAsString(StandardCharsets.UTF_8);
         return objectMapper.readTree(body).get("data");
